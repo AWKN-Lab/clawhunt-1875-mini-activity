@@ -2,12 +2,17 @@
 """变异自证：证明测试真能抓住回归，不是恒绿。
 
 A 相：原样跑 pytest 全过。
-B 相：依次注入 3 个变异（每次只改一处，跑完立即恢复并核对 SHA256）：
+B 相：依次注入 5 个变异（每次只改一处，跑完立即恢复并核对 SHA256）：
   M1 认证覆盖率分子改成联系人总数，预期
      test_auth_coverage_matches_hand_calculation 失败；
   M2 月活跃判定只认小程序事件，预期
      test_offline_only_org_counts_as_active 失败；
-  M3 SQL 守卫循环改成空表，预期 test_sql_guard_rejects_raw_event_table 失败。
+  M3 SQL 白名单约束关掉，预期
+     test_sql_guard_rejects_non_whitelisted_table 失败；
+  M4 月活 SQL 的 LEFT JOIN 改成 INNER JOIN，预期
+     test_monthly_active_sql_counts_offline_only_org 失败；
+  M5 SQL 执行层月活跃判定只认小程序事件，预期
+     test_monthly_active_sql_counts_offline_only_org 失败。
 任一相不符合预期即 exit 1；全部符合打印 MUTATION CHECK: PASS。
 用法：python3 scripts/mutation_check.py [pytest解释器]
 """
@@ -36,10 +41,22 @@ MUTANTS = [
         ["tests/test_mini_activity.py::test_offline_only_org_counts_as_active"],
     ),
     (
-        "M3-sql-guard-disabled",
-        "    for table in FORBIDDEN_TABLES:",
-        "    for table in ():  # MUTATED: SQL guard disabled",
-        ["tests/test_mini_activity.py::test_sql_guard_rejects_raw_event_table"],
+        "M3-sql-whitelist-disabled",
+        "    unknown = referenced - ALLOWED_TABLES",
+        "    unknown = set()  # MUTATED: whitelist disabled",
+        ["tests/test_mini_activity.py::test_sql_guard_rejects_non_whitelisted_table"],
+    ),
+    (
+        "M4-monthly-inner-join",
+        "LEFT JOIN (SELECT org_id, SUM(mini_events) AS mini_events FROM daily_summary ",
+        "INNER JOIN (SELECT org_id, SUM(mini_events) AS mini_events FROM daily_summary ",
+        ["tests/test_mini_activity.py::test_monthly_active_sql_counts_offline_only_org"],
+    ),
+    (
+        "M5-monthly-sql-mini-only",
+        '    active = sum(1 for row in monthly_rows if row["mini_events"] > 0 or row["offline_interactions"] > 0)',
+        '    active = sum(1 for row in monthly_rows if row["mini_events"] > 0)  # MUTATED: offline ignored in SQL layer',
+        ["tests/test_mini_activity.py::test_monthly_active_sql_counts_offline_only_org"],
     ),
 ]
 
