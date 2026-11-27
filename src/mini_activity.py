@@ -17,6 +17,17 @@
   跨表汇总不再重复计数。top_pages 按页汇总（SUM 后再取前 10），同一页
   多日多行只计一次。
 
+返工 M12–M13（2026-11-28 第二轮）：
+- M12：接口绑定固定数据源。虚构数据集只在建库时一次写死为固定站点
+  site-1 与固定月份 2026-11（见 get_fixed_connection），接口每次请求
+  不再按请求参数重新标记或重写夹具数据；请求参数只用作查询过滤条件。
+  换站点或换月份查，返回的就是空结果，不会把同一份数据贴上新标签。
+  站点与月份隔离测试走 GET /api/dash/mini-activity 入口断言。
+- M13：SQL 守卫不再是正则白名单，改成严格查询模板白名单：只有预先
+  登记的 6 条 SQL 模板能执行，模板外的一律拒绝。逗号连接的表名、带引号
+  的表名、原始事件表、黑名单里没有的表名都不在模板里，全部拒绝；另在
+  连接上装 SQLite authorizer，读白名单外的表在执行层也被拦下。
+
 口径（口径库编码见 METRIC_CODES）：
 - auth_coverage：已认证联系人 / 会员企业联系人总数
 - monthly_active_ratio：当月在小程序或线下有有效互动的会员企业 / 有效会员企业
@@ -36,6 +47,8 @@ from __future__ import annotations
 import re
 import sqlite3
 from typing import Any
+
+from .fixtures import DATASET, FIXED_PERIOD, FIXED_SITE_ID
 
 ALLOWED_TABLES = frozenset(
     {
@@ -127,15 +140,50 @@ def top_pages(pages: list[dict], n: int = 10) -> list[dict]:
 
 
 def _referenced_tables(sql_text: str) -> set[str]:
-    """提取 SQL 里 FROM / JOIN 出现的所有表名（小写）。"""
+    """提取 SQL 里 FROM / JOIN 出现的所有表名（小写）。
+
+    只用于响应里的 sql_tables 字段展示与测试对照，不再是守卫依据：
+    守卫不靠正则提表名，靠模板白名单（M13）。
+    """
     return {m.lower() for m in _TABLE_RE.findall(sql_text)}
 
 
-def assert_sql_allowed(sql_text: str) -> None:
-    """SQL 守卫（M8）：真正的表白名单约束。
+def _normalize_sql(sql_text: str) -> str:
+    """模板比对用的归一化：空白全部压成一个空格，首尾去空。"""
+    return " ".join(sql_text.split())
 
-    只允许 ALLOWED_TABLES 里的五张表；引用白名单外的任何表（无论是否在
-    黑名单里）一律拒绝。原始事件表名先由黑名单拦截，给出明确报错。
+
+def _authorizer(action: int, param1: str | None, param2: str | None,
+                db_name: str | None, trigger: str | None) -> int:
+    """SQLite authorizer（M13 第二道防线）：读白名单外的表直接拒绝。
+
+    只拦读表（SQLITE_READ）：表名不在 ALLOWED_TABLES 里即 SQLITE_DENY，
+    其余动作（建表、插入、更新、事务等）一律放行。例外：sqlite_master
+    必须放行——SQLite 准备任何语句时都要先读它解析表结构，拦了它连
+    合法模板都执行不了；它只是元数据（表结构），不是业务数据，直接查
+    它的 SQL 仍由模板白名单在执行前拦下。模板白名单是第一道
+    防线（执行前拦），authorizer 是执行层兜底：哪怕有 SQL 绕过模板检查
+    走到 conn.execute，读 customers、raw_events 这类表时也会被数据库
+    本身拒绝。
+    """
+    if action == sqlite3.SQLITE_READ:
+        if param1 is not None and param1.lower() not in ALLOWED_TABLES:
+            if param1.lower() == "sqlite_master":
+                return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+def assert_sql_allowed(sql_text: str) -> None:
+    """SQL 守卫（M13）：严格查询模板白名单。
+
+    只有预先登记在 SQL_TEMPLATES 里的 6 条 SQL 模板能执行，模板外的一律
+    拒绝——不再用正则提表名做白名单判断。以下反例全部拒绝：
+    - 逗号连接的表名（FROM crm_orgs, crm_contacts ...）；
+    - 带引号的表名（FROM "crm_orgs"、'crm_orgs'、[crm_orgs]、反引号）；
+    - 原始事件表（raw_events、event_log 等，黑名单先行拦截并明说）；
+    - 黑名单里没有的表名（customers、sqlite_master、users 等）。
+    多语句（含分号）同样拒绝。
     """
     sql_lower = sql_text.lower()
     for table in FORBIDDEN_TABLES:
@@ -143,12 +191,8 @@ def assert_sql_allowed(sql_text: str) -> None:
             raise ValueError("SQL 禁止查询原始事件表 %s" % table)
     if ";" in sql_text:
         raise ValueError("SQL 只允许单条语句")
-    referenced = _referenced_tables(sql_text)
-    if not referenced:
-        raise ValueError("SQL 未引用任何表")
-    unknown = referenced - ALLOWED_TABLES
-    if unknown:
-        raise ValueError("SQL 引用了白名单外的表 %s" % sorted(unknown))
+    if _normalize_sql(sql_text) not in SQL_TEMPLATES:
+        raise ValueError("SQL 不在已登记查询模板内，拒绝执行")
 
 
 def assert_no_raw_event_table(sql_text: str) -> None:
@@ -159,52 +203,62 @@ def assert_no_raw_event_table(sql_text: str) -> None:
             raise ValueError("SQL 禁止查询原始事件表 %s" % table)
 
 
+# 已登记的查询模板（M13）：全接口只允许执行这 6 条 SQL。
+# 模板文本是唯一合法来源；build_sql 只返回这些模板的副本，不拼接、
+# 不改写、不接受外部传入的 SQL。月活查询用 LEFT JOIN：先按 org_id
+# 预聚合小程序事件与线下互动，再左连会员企业表，只有线下互动的企业
+# 也能保住；每企业只出一行，不重复计数。
+_SQL_TEMPLATE_TEXT: dict[str, str] = {
+    "auth_coverage": (
+        "SELECT COALESCE(SUM(CASE WHEN certified = 1 THEN 1 ELSE 0 END), 0) AS certified, "
+        "COUNT(*) AS total FROM crm_contacts "
+        "WHERE site_id = ? AND period = ? AND deleted_at IS NULL"
+    ),
+    "monthly_active": (
+        "SELECT o.org_id, COALESCE(ds.mini_events, 0) AS mini_events, "
+        "COALESCE(ci.offline_interactions, 0) AS offline_interactions "
+        "FROM crm_orgs o "
+        "LEFT JOIN (SELECT org_id, SUM(mini_events) AS mini_events FROM daily_summary "
+        "WHERE site_id = ? AND period = ? GROUP BY org_id) ds ON ds.org_id = o.org_id "
+        "LEFT JOIN (SELECT org_id, SUM(offline_interactions) AS offline_interactions "
+        "FROM crm_interactions_summary WHERE site_id = ? AND period = ? GROUP BY org_id) ci "
+        "ON ci.org_id = o.org_id "
+        "WHERE o.site_id = ? AND o.period = ? AND o.deleted_at IS NULL"
+    ),
+    "trend": (
+        "SELECT date, MAX(dau) AS dau, MAX(mau) AS mau FROM daily_summary "
+        "WHERE site_id = ? AND period = ? GROUP BY date ORDER BY date"
+    ),
+    "resource_conversion": (
+        "SELECT COALESCE(SUM(visits), 0) AS visits, "
+        "COALESCE(SUM(conversions), 0) AS conversions "
+        "FROM daily_summary WHERE site_id = ? AND period = ?"
+    ),
+    "event_attendance": (
+        "SELECT COALESCE(SUM(signups), 0) AS signups, "
+        "COALESCE(SUM(attended), 0) AS attended "
+        "FROM daily_summary WHERE site_id = ? AND period = ?"
+    ),
+    "top_pages": (
+        "SELECT page, SUM(pv) AS pv, SUM(uv) AS uv FROM page_daily_summary "
+        "WHERE site_id = ? AND period = ? "
+        "GROUP BY page ORDER BY SUM(pv) DESC, SUM(uv) DESC LIMIT 10"
+    ),
+}
+
+# 归一化后的模板集合：assert_sql_allowed 只认集合里的成员。
+SQL_TEMPLATES = frozenset(_normalize_sql(sql) for sql in _SQL_TEMPLATE_TEXT.values())
+
+
 def build_sql(site_id: str, period: str) -> dict[str, str]:
     """生成聚合接口实际执行的 SQL（只查日汇总表与 CRM 只读表）。
 
-    SQLite 方言（? 占位符），可直接在内存库上执行。每条 SQL 在返回前都
-    经过 assert_sql_allowed 白名单校验。月活查询用 LEFT JOIN：先按 org_id
-    预聚合小程序事件与线下互动，再左连会员企业表，只有线下互动的企业
-    也能保住；每企业只出一行，不重复计数。
+    SQLite 方言（? 占位符），可直接在内存库上执行。返回的是已登记
+    模板的副本；每条 SQL 在返回前都经过 assert_sql_allowed 模板白名单
+    校验（M13），不在模板里的 SQL 根本到不了执行层。
     """
     validate_params(site_id, period)
-    queries = {
-        "auth_coverage": (
-            "SELECT COALESCE(SUM(CASE WHEN certified = 1 THEN 1 ELSE 0 END), 0) AS certified, "
-            "COUNT(*) AS total FROM crm_contacts "
-            "WHERE site_id = ? AND period = ? AND deleted_at IS NULL"
-        ),
-        "monthly_active": (
-            "SELECT o.org_id, COALESCE(ds.mini_events, 0) AS mini_events, "
-            "COALESCE(ci.offline_interactions, 0) AS offline_interactions "
-            "FROM crm_orgs o "
-            "LEFT JOIN (SELECT org_id, SUM(mini_events) AS mini_events FROM daily_summary "
-            "WHERE site_id = ? AND period = ? GROUP BY org_id) ds ON ds.org_id = o.org_id "
-            "LEFT JOIN (SELECT org_id, SUM(offline_interactions) AS offline_interactions "
-            "FROM crm_interactions_summary WHERE site_id = ? AND period = ? GROUP BY org_id) ci "
-            "ON ci.org_id = o.org_id "
-            "WHERE o.site_id = ? AND o.period = ? AND o.deleted_at IS NULL"
-        ),
-        "trend": (
-            "SELECT date, MAX(dau) AS dau, MAX(mau) AS mau FROM daily_summary "
-            "WHERE site_id = ? AND period = ? GROUP BY date ORDER BY date"
-        ),
-        "resource_conversion": (
-            "SELECT COALESCE(SUM(visits), 0) AS visits, "
-            "COALESCE(SUM(conversions), 0) AS conversions "
-            "FROM daily_summary WHERE site_id = ? AND period = ?"
-        ),
-        "event_attendance": (
-            "SELECT COALESCE(SUM(signups), 0) AS signups, "
-            "COALESCE(SUM(attended), 0) AS attended "
-            "FROM daily_summary WHERE site_id = ? AND period = ?"
-        ),
-        "top_pages": (
-            "SELECT page, SUM(pv) AS pv, SUM(uv) AS uv FROM page_daily_summary "
-            "WHERE site_id = ? AND period = ? "
-            "GROUP BY page ORDER BY SUM(pv) DESC, SUM(uv) DESC LIMIT 10"
-        ),
-    }
+    queries = dict(_SQL_TEMPLATE_TEXT)
     for name, sql in queries.items():
         assert_sql_allowed(sql)
     return queries
@@ -224,6 +278,12 @@ _QUERY_PARAMS: dict[str, Any] = {
 def create_connection(dataset: dict, site_id: str, period: str) -> sqlite3.Connection:
     """把虚构数据集装进内存 SQLite 库，行按 site_id / period 打标签。
 
+    这是建库时的一次性步骤（M12）：虚构数据集只在这里按给定的 site_id /
+    period 写死进库。接口入口绝不每次请求调它重新标记数据，固定数据源
+    只由 get_fixed_connection 建一次。测试要造变体库（改一行、空库）时
+    直接调它建自己的库，不走接口入口。
+    库上装 SQLite authorizer（M13）：读白名单外的表在执行层也被拒绝。
+
     装库规则（与手工计算一致）：
     - crm_orgs / crm_contacts：按数据集原样装，deleted_at 为空。
     - daily_summary 趋势行：每天一行（org_id 为空），dau / mau 原样；
@@ -235,8 +295,12 @@ def create_connection(dataset: dict, site_id: str, period: str) -> sqlite3.Conne
     - page_daily_summary：每页一行，pv / uv 原样。
     """
     validate_params(site_id, period)
-    conn = sqlite3.connect(":memory:")
+    # check_same_thread=False：FastAPI TestClient 在工作线程里跑路由，
+    # 固定连接在主线程建好后要在该线程里读；接口只读库不写库，跨线程
+    # 读是安全的。测试自造的变体库同样单线程使用。
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.set_authorizer(_authorizer)
     conn.executescript(
         """
         CREATE TABLE crm_orgs (
@@ -361,19 +425,34 @@ def error_envelope(message: str) -> dict:
 
 
 def aggregate(
-    dataset: dict, site_id: str, period: str, conn: sqlite3.Connection | None = None
+    site_id: str, period: str, conn: sqlite3.Connection | None = None
 ) -> dict:
-    """对虚构数据集做聚合，返回统一信封。
+    """对固定数据源做聚合，返回统一信封（M12）。
 
-    默认新建内存 SQLite 库（行按本次 site_id / period 打标签），在库上
-    真实执行 SQL；传入 conn 时直接在该库上执行（不建库、不关闭）。
+    接口绑定固定数据源：默认用 get_fixed_connection() 建好一次的库
+    （虚构数据集在建库时一次写死为 site-1 / 2026-11），请求参数只用作
+    查询过滤条件，绝不按请求重新标记或重写夹具数据。换站点或换月份查，
+    返回的就是空结果。传入 conn 时直接在该库上执行（不建库、不关闭），
+    供测试造变体库用；接口入口不传 conn。
     """
     validate_params(site_id, period)
-    own_conn = conn is None
-    if own_conn:
-        conn = create_connection(dataset, site_id, period)
-    try:
-        return aggregate_from_db(conn, site_id, period)
-    finally:
-        if own_conn:
-            conn.close()
+    if conn is None:
+        conn = get_fixed_connection()
+    # 固定连接由模块持有、永不关闭；传入的 conn 归调用方所有，同样不关闭。
+    return aggregate_from_db(conn, site_id, period)
+
+
+_FIXED_CONN: sqlite3.Connection | None = None
+
+
+def get_fixed_connection() -> sqlite3.Connection:
+    """返回接口绑定的固定数据源连接（M12），只建一次。
+
+    虚构数据集在建库时一次写死为 FIXED_SITE_ID / FIXED_PERIOD，此后
+    任何请求都不再重建、不再重标。同一对象重复返回，是“接口不改写
+    数据源”的实现锚点：测试断言重复调用返回同一连接，且库内容不变。
+    """
+    global _FIXED_CONN
+    if _FIXED_CONN is None:
+        _FIXED_CONN = create_connection(DATASET, FIXED_SITE_ID, FIXED_PERIOD)
+    return _FIXED_CONN

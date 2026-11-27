@@ -8,17 +8,29 @@
 - SQL 执行驱动输出（改库一行，结果跟着变；换站点/月份，结果不同）；
 - 月活 LEFT JOIN 保住仅线下互动企业，跨表汇总去重（每企业只出一行）；
 - 表白名单守卫拒绝任何白名单外的表，不只黑名单里的表名。
+
+返工 M12–M13（2026-11-28 第二轮）新增测试：
+- M12：接口绑定固定数据源（建库一次写死，请求不重标数据），站点与
+  月份隔离测试走 GET /api/dash/mini-activity 路由入口断言，并证明接
+  口调用不改写固定数据源；
+- M13：严格查询模板白名单（只有登记的 6 条模板能执行），反例覆盖逗号
+  连接、带引号的表名、原始事件表与黑名单里没有的表名；另在执行层用
+  SQLite authorizer 兜底。
 """
 
 import copy
+import sqlite3
 
 import pytest
+from fastapi.testclient import TestClient
 
+from src.app import app as fastapi_app
 from src.app import get_mini_activity
-from src.fixtures import DATASET
+from src.fixtures import DATASET, FIXED_PERIOD, FIXED_SITE_ID
 from src.mini_activity import (
     ALLOWED_TABLES,
     METRIC_CODES,
+    SQL_TEMPLATES,
     aggregate,
     aggregate_from_db,
     assert_no_raw_event_table,
@@ -30,10 +42,13 @@ from src.mini_activity import (
     envelope,
     error_envelope,
     event_attendance,
+    get_fixed_connection,
     monthly_active_ratio,
     resource_conversion,
     top_pages,
 )
+
+client = TestClient(fastapi_app)
 
 
 def test_auth_coverage_matches_hand_calculation():
@@ -135,7 +150,7 @@ def test_sql_only_uses_allowed_tables():
 
 
 def test_aggregate_envelope_shape():
-    result = aggregate(copy.deepcopy(DATASET), "site-1", "2026-11")
+    result = aggregate("site-1", "2026-11")
     assert result["code"] == 0
     assert result["message"] == "ok"
     data = result["data"]
@@ -158,21 +173,26 @@ def test_metric_registry_covers_all_six_metrics():
 
 def test_invalid_period_rejected():
     with pytest.raises(ValueError):
-        aggregate(copy.deepcopy(DATASET), "site-1", "2026-13")
+        aggregate("site-1", "2026-13")
     with pytest.raises(ValueError):
-        aggregate(copy.deepcopy(DATASET), "site-1", "11-2026")
+        aggregate("site-1", "11-2026")
 
 
 def test_empty_site_id_rejected():
     with pytest.raises(ValueError):
-        aggregate(copy.deepcopy(DATASET), "", "2026-11")
+        aggregate("", "2026-11")
 
 
 def test_empty_dataset_gives_zero_ratios_not_division_error():
+    # 空库上聚合不报除零错；空库由调用方自己建，接口入口只绑固定数据源。
     empty = {"contacts": [], "orgs": [], "daily": [],
              "resource": {"visits": 0, "conversions": 0},
              "events": {"signups": 0, "attended": 0}, "pages": []}
-    result = aggregate(empty, "site-1", "2026-11")
+    conn = create_connection(empty, "site-1", "2026-11")
+    try:
+        result = aggregate("site-1", "2026-11", conn=conn)
+    finally:
+        conn.close()
     assert result["data"]["auth_coverage"]["ratio"] == 0.0
     assert result["data"]["monthly_active_ratio"]["ratio"] == 0.0
     assert result["data"]["top_pages"] == []
@@ -218,19 +238,24 @@ def test_sql_execution_drives_output_not_fixed_dataset():
 
 
 def test_different_site_or_period_returns_different_data():
-    # M7：同一库，换站点或换月份查，返回另一份（空）结果，不是同一数据。
-    conn = create_connection(copy.deepcopy(DATASET), "site-1", "2026-11")
-    try:
-        other_site = aggregate_from_db(conn, "site-2", "2026-11")
-        assert other_site["data"]["auth_coverage"] == {"certified": 0, "total": 0, "ratio": 0.0}
-        assert other_site["data"]["monthly_active_ratio"] == {"active": 0, "valid": 0, "ratio": 0.0}
-        assert other_site["data"]["dau_mau_trend"] == []
-        assert other_site["data"]["top_pages"] == []
-        other_month = aggregate_from_db(conn, "site-1", "2026-10")
-        assert other_month["data"]["auth_coverage"] == {"certified": 0, "total": 0, "ratio": 0.0}
-        assert other_month["data"]["monthly_active_ratio"] == {"active": 0, "valid": 0, "ratio": 0.0}
-    finally:
-        conn.close()
+    # M7 + M12：隔离测试必须走接口入口。换站点或换月份走 GET 路由查，
+    # 返回另一份（空）结果，不是同一数据；不直接调内部聚合函数。
+    other_site = client.get(
+        "/api/dash/mini-activity", params={"site_id": "site-2", "period": "2026-11"}
+    )
+    assert other_site.status_code == 200
+    data = other_site.json()["data"]
+    assert data["auth_coverage"] == {"certified": 0, "total": 0, "ratio": 0.0}
+    assert data["monthly_active_ratio"] == {"active": 0, "valid": 0, "ratio": 0.0}
+    assert data["dau_mau_trend"] == []
+    assert data["top_pages"] == []
+    other_month = client.get(
+        "/api/dash/mini-activity", params={"site_id": "site-1", "period": "2026-10"}
+    )
+    assert other_month.status_code == 200
+    data = other_month.json()["data"]
+    assert data["auth_coverage"] == {"certified": 0, "total": 0, "ratio": 0.0}
+    assert data["monthly_active_ratio"] == {"active": 0, "valid": 0, "ratio": 0.0}
 
 
 def test_hand_calculation_matches_sql_execution():
@@ -335,5 +360,145 @@ def test_top_pages_sql_aggregates_same_page_once():
         hall = [p for p in result["top_pages"] if p["page"] == "/pages/hall"]
         assert hall == [{"page": "/pages/hall", "pv": 1000, "uv": 415}]
         assert len(result["top_pages"]) == 10
+    finally:
+        conn.close()
+
+
+# --- 返工 M12：接口绑定固定数据源，不按请求重标夹具 ---
+
+def test_fixed_source_built_once():
+    # M12：固定数据源只建一次，重复调用返回同一连接，不存在“每次请求
+    # 重建重标”的路径；固定站点与月份就是 fixtures 里写死的那一对。
+    assert get_fixed_connection() is get_fixed_connection()
+    assert (FIXED_SITE_ID, FIXED_PERIOD) == ("site-1", "2026-11")
+
+
+def test_interface_isolation_via_http_route():
+    # M12：站点与月份隔离测试走 GET /api/dash/mini-activity 入口断言。
+    # 固定数据源只属于 site-1 / 2026-11，换站点或换月份查，接口返回
+    # 空结果，不会把同一份夹具数据贴上新标签再返回。
+    site2 = client.get(
+        "/api/dash/mini-activity", params={"site_id": "site-2", "period": "2026-11"}
+    ).json()["data"]
+    assert site2["auth_coverage"] == {"certified": 0, "total": 0, "ratio": 0.0}
+    assert site2["monthly_active_ratio"] == {"active": 0, "valid": 0, "ratio": 0.0}
+    assert site2["resource_conversion"] == {"visits": 0, "conversions": 0, "ratio": 0.0}
+    assert site2["event_attendance"] == {"signups": 0, "attended": 0, "ratio": 0.0}
+    assert site2["dau_mau_trend"] == []
+    assert site2["top_pages"] == []
+    month10 = client.get(
+        "/api/dash/mini-activity", params={"site_id": "site-1", "period": "2026-10"}
+    ).json()["data"]
+    assert month10["auth_coverage"] == {"certified": 0, "total": 0, "ratio": 0.0}
+    assert month10["monthly_active_ratio"] == {"active": 0, "valid": 0, "ratio": 0.0}
+    assert month10["dau_mau_trend"] == []
+    assert month10["top_pages"] == []
+    # 同一入口查回固定站点与月份，仍是手工值，不受前两次查询影响。
+    home = client.get(
+        "/api/dash/mini-activity", params={"site_id": "site-1", "period": "2026-11"}
+    ).json()["data"]
+    assert home["auth_coverage"] == {"certified": 6, "total": 10, "ratio": 0.6}
+    assert home["monthly_active_ratio"] == {"active": 3, "valid": 5, "ratio": 0.6}
+
+
+def test_interface_does_not_rewrite_fixed_source():
+    # M12：接口调用不改写数据源。换站点、换月份、查回原值三轮入口调用
+    # 前后，固定库五张表的全部行逐行一致，且所有行仍只属于 site-1 /
+    # 2026-11；接口返回的仍是手工值。
+    conn = get_fixed_connection()
+    tables = ("crm_orgs", "crm_contacts", "daily_summary",
+              "crm_interactions_summary", "page_daily_summary")
+
+    def snapshot():
+        return {
+            table: sorted(
+                repr(tuple(row))
+                for row in conn.execute("SELECT * FROM %s" % table).fetchall()
+            )
+            for table in tables
+        }
+
+    def tags():
+        return {
+            table: sorted(
+                {tuple(row) for row in conn.execute(
+                    "SELECT DISTINCT site_id, period FROM %s" % table).fetchall()}
+            )
+            for table in tables
+        }
+
+    before = snapshot()
+    assert tags() == {table: [("site-1", "2026-11")] for table in tables}
+    get_mini_activity("site-2", "2026-11")
+    get_mini_activity("site-1", "2026-10")
+    get_mini_activity("site-1", "2026-11")
+    assert snapshot() == before
+    assert tags() == {table: [("site-1", "2026-11")] for table in tables}
+    assert get_mini_activity("site-1", "2026-11")["data"]["auth_coverage"] == {
+        "certified": 6, "total": 10, "ratio": 0.6}
+
+
+# --- 返工 M13：严格查询模板白名单 + authorizer ---
+
+def test_sql_templates_registered_exactly_six():
+    # M13：全接口只登记 6 条 SQL 模板，模板数本身就是断言。
+    assert len(SQL_TEMPLATES) == 6
+    for sql in build_sql("site-1", "2026-11").values():
+        assert_sql_allowed(sql)
+
+
+def test_sql_guard_rejects_comma_join():
+    # M13：逗号连接的表名不在模板里，正则提表名会漏掉它，模板白名单不会。
+    with pytest.raises(ValueError):
+        assert_sql_allowed(
+            "SELECT * FROM crm_orgs, crm_contacts "
+            "WHERE crm_orgs.org_id = crm_contacts.org_id")
+    with pytest.raises(ValueError):
+        assert_sql_allowed(
+            "SELECT o.org_id, COUNT(*) FROM crm_orgs o, daily_summary d "
+            "WHERE o.org_id = d.org_id GROUP BY o.org_id")
+
+
+def test_sql_guard_rejects_quoted_table_names():
+    # M13：带引号的表名不在模板里——双引号、单引号、方括号、反引号全拒。
+    for quoted in ('"crm_orgs"', "'crm_orgs'", "[crm_orgs]", "`crm_orgs`"):
+        with pytest.raises(ValueError):
+            assert_sql_allowed("SELECT * FROM %s" % quoted)
+    with pytest.raises(ValueError):
+        assert_sql_allowed('SELECT * FROM "daily_summary" WHERE site_id = ?')
+
+
+def test_sql_guard_rejects_raw_event_tables():
+    # M13：原始事件表与事件日志表，黑名单先行拦截并明说，模板也不含它们。
+    for table in ("raw_event", "raw_events", "event_log", "event_logs", "raw_event_log"):
+        with pytest.raises(ValueError):
+            assert_sql_allowed("SELECT * FROM %s WHERE site_id = 'site-1'" % table)
+
+
+def test_sql_guard_rejects_unlisted_tables():
+    # M13：黑名单里没有的表名同样拒绝；模板上多加一个条件也不是模板。
+    for table in ("customers", "sqlite_master", "users", "orders", "org_members"):
+        with pytest.raises(ValueError):
+            assert_sql_allowed("SELECT * FROM %s" % table)
+    template = build_sql("site-1", "2026-11")["auth_coverage"]
+    with pytest.raises(ValueError):
+        assert_sql_allowed(template + " AND 1=1")
+    with pytest.raises(ValueError):
+        assert_sql_allowed(template + "; DROP TABLE crm_orgs")
+
+
+def test_authorizer_denies_unlisted_table_at_execution():
+    # M13：哪怕 SQL 绕过模板检查走到执行层，连接上的 authorizer 也会
+    # 在读表时拒绝白名单外的表；已登记的 6 条模板仍可正常执行。
+    # sqlite_master 不在此列：SQLite 准备语句时要读它解析表结构，拦了
+    # 它合法模板也执行不了；直接查它由模板白名单拦（见
+    # test_sql_guard_rejects_unlisted_tables）。
+    conn = create_connection(copy.deepcopy(DATASET), "site-1", "2026-11")
+    try:
+        for table in ("customers", "raw_events", "users"):
+            with pytest.raises(sqlite3.DatabaseError):
+                conn.execute("SELECT * FROM %s" % table).fetchall()
+        result = aggregate_from_db(conn, "site-1", "2026-11")["data"]
+        assert result["auth_coverage"] == {"certified": 6, "total": 10, "ratio": 0.6}
     finally:
         conn.close()

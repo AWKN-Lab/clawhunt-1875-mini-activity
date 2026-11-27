@@ -7,8 +7,8 @@
 命令：`python -m pytest -q tests/`
 
 ```text
-..............................                                                    [100%]
-30 passed in 0.10s
+.......................................                                     [100%]
+39 passed in 0.63s
 ```
 
 ## 变异自证
@@ -16,19 +16,21 @@
 命令：`python scripts/mutation_check.py <pytest 解释器>`
 
 ```text
-A-phase: 30 passed in 0.05s
+A-phase: 39 passed in 0.67s
 M1-auth-numerator: returncode=1
 M1-auth-numerator: restored_sha_ok=True
 M2-monthly-active-mini-only: returncode=1
 M2-monthly-active-mini-only: restored_sha_ok=True
-M3-sql-whitelist-disabled: returncode=1
-M3-sql-whitelist-disabled: restored_sha_ok=True
+M3-sql-template-whitelist-disabled: returncode=1
+M3-sql-template-whitelist-disabled: restored_sha_ok=True
 M4-monthly-inner-join: returncode=1
 M4-monthly-inner-join: restored_sha_ok=True
 M5-monthly-sql-mini-only: returncode=1
 M5-monthly-sql-mini-only: restored_sha_ok=True
-C-phase: 30 passed in 0.06s
-MUTATION CHECK: PASS (mutants caught 5/5)
+M6-fixed-source-retagged-per-request: returncode=1
+M6-fixed-source-retagged-per-request: restored_sha_ok=True
+C-phase: 39 passed in 0.62s
+MUTATION CHECK: PASS (mutants caught 6/6)
 ```
 
 ## 真实 SQL 执行证据（返工 M7–M9，2026-11-28）
@@ -49,6 +51,24 @@ INNER JOIN anywhere: False
 - 月活 SQL 用 LEFT JOIN，`INNER JOIN` 在 6 条 SQL 里出现 0 次；只有线下互动的企业 org-b（小程序 0、线下 2）在 SQL 执行路径上计入活跃。
 - 跨表去重：企业 org-c 在日汇总与互动汇总里各多一行，月活查询仍只返回 5 行，org-c 合并为小程序 3、线下 4，只计一次，月活跃占比仍 3/5；页面 /pages/hall 多一行 PV 20，汇总后只出现一次，PV 980 + 20 = 1000。
 - 表白名单：`customers`、`sqlite_master`、`users`、`raw_events` 均被 `assert_sql_allowed` 拒绝；6 条 SQL 全部通过白名单校验。
+
+## 固定数据源与模板白名单（返工 M12–M13，2026-11-28 第二轮）
+
+- M12：虚构数据集只在建库时一次写死为 site-1 / 2026-11，`get_fixed_connection`
+  只建一次，重复调用返回同一连接；接口每次请求不再按请求参数重新标记或
+  重写夹具数据。站点与月份隔离测试走 `GET /api/dash/mini-activity` 路由
+  入口（TestClient）断言：换站点 site-2 或换月份 2026-10 查，六项指标全
+  是 0 或空；查回 site-1 / 2026-11 仍是手工值。三轮入口调用前后，固定库
+  五张表的全部行逐行一致，所有行仍只属于 site-1 / 2026-11。
+- M13：SQL 守卫改成严格查询模板白名单，只有登记的 6 条模板能执行。
+  反例全部被拒绝：逗号连接的表名（`FROM crm_orgs, crm_contacts`）、带引号
+  的表名（双引号、单引号、方括号、反引号）、原始事件表（`raw_event`、
+  `raw_events`、`event_log`、`event_logs`、`raw_event_log`）、黑名单里没有
+  的表名（`customers`、`sqlite_master`、`users`、`orders`、`org_members`）、
+  模板上多加一个条件、多语句。连接上另装 SQLite authorizer：直接
+  `conn.execute("SELECT * FROM customers")` 等在执行层被数据库拒绝，
+  已登记的 6 条模板仍可正常执行（`sqlite_master` 须放行供 SQLite 准备
+  语句时解析表结构，直接查它仍由模板白名单拦）。
 
 ## 聚合接口实际输出
 

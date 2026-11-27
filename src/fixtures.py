@@ -18,6 +18,13 @@
 
 from __future__ import annotations
 
+# 接口绑定的固定数据源（M12）：虚构数据集只属于这一个站点与月份。
+# 建库时一次写死为 site-1 / 2026-11；接口只按 site_id 与 period 查库，
+# 绝不按请求参数重新标记或重写夹具数据。换站点或换月份查，查到的就是
+# 另一份（空）结果，不会把同一份数据重新贴上新标签再返回。
+FIXED_SITE_ID = "site-1"
+FIXED_PERIOD = "2026-11"
+
 DATASET = {
     "contacts": [
         {"contact_id": "c01", "org_id": "org-a", "certified": True},
