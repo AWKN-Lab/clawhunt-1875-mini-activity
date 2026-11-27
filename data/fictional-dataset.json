@@ -1,0 +1,188 @@
+{
+  "contacts": [
+    {
+      "contact_id": "c01",
+      "org_id": "org-a",
+      "certified": true
+    },
+    {
+      "contact_id": "c02",
+      "org_id": "org-a",
+      "certified": true
+    },
+    {
+      "contact_id": "c03",
+      "org_id": "org-b",
+      "certified": true
+    },
+    {
+      "contact_id": "c04",
+      "org_id": "org-b",
+      "certified": false
+    },
+    {
+      "contact_id": "c05",
+      "org_id": "org-c",
+      "certified": true
+    },
+    {
+      "contact_id": "c06",
+      "org_id": "org-c",
+      "certified": false
+    },
+    {
+      "contact_id": "c07",
+      "org_id": "org-d",
+      "certified": true
+    },
+    {
+      "contact_id": "c08",
+      "org_id": "org-d",
+      "certified": false
+    },
+    {
+      "contact_id": "c09",
+      "org_id": "org-e",
+      "certified": true
+    },
+    {
+      "contact_id": "c10",
+      "org_id": "org-e",
+      "certified": false
+    }
+  ],
+  "orgs": [
+    {
+      "org_id": "org-a",
+      "mini_events": 3,
+      "offline_interactions": 0
+    },
+    {
+      "org_id": "org-b",
+      "mini_events": 0,
+      "offline_interactions": 2
+    },
+    {
+      "org_id": "org-c",
+      "mini_events": 1,
+      "offline_interactions": 1
+    },
+    {
+      "org_id": "org-d",
+      "mini_events": 0,
+      "offline_interactions": 0
+    },
+    {
+      "org_id": "org-e",
+      "mini_events": 0,
+      "offline_interactions": 0
+    }
+  ],
+  "daily": [
+    {
+      "date": "2026-11-01",
+      "dau": 12,
+      "mau": 120
+    },
+    {
+      "date": "2026-11-02",
+      "dau": 15,
+      "mau": 122
+    },
+    {
+      "date": "2026-11-03",
+      "dau": 11,
+      "mau": 121
+    },
+    {
+      "date": "2026-11-04",
+      "dau": 18,
+      "mau": 125
+    },
+    {
+      "date": "2026-11-05",
+      "dau": 20,
+      "mau": 128
+    },
+    {
+      "date": "2026-11-06",
+      "dau": 17,
+      "mau": 130
+    },
+    {
+      "date": "2026-11-07",
+      "dau": 22,
+      "mau": 133
+    }
+  ],
+  "resource": {
+    "visits": 200,
+    "conversions": 25
+  },
+  "events": {
+    "signups": 40,
+    "attended": 32
+  },
+  "pages": [
+    {
+      "page": "/pages/hall",
+      "pv": 980,
+      "uv": 410
+    },
+    {
+      "page": "/pages/event",
+      "pv": 860,
+      "uv": 390
+    },
+    {
+      "page": "/pages/member",
+      "pv": 720,
+      "uv": 350
+    },
+    {
+      "page": "/pages/resource",
+      "pv": 640,
+      "uv": 300
+    },
+    {
+      "page": "/pages/news",
+      "pv": 520,
+      "uv": 280
+    },
+    {
+      "page": "/pages/course",
+      "pv": 430,
+      "uv": 210
+    },
+    {
+      "page": "/pages/booking",
+      "pv": 380,
+      "uv": 190
+    },
+    {
+      "page": "/pages/profile",
+      "pv": 310,
+      "uv": 160
+    },
+    {
+      "page": "/pages/message",
+      "pv": 260,
+      "uv": 140
+    },
+    {
+      "page": "/pages/notice",
+      "pv": 210,
+      "uv": 110
+    },
+    {
+      "page": "/pages/help",
+      "pv": 180,
+      "uv": 95
+    },
+    {
+      "page": "/pages/about",
+      "pv": 95,
+      "uv": 60
+    }
+  ]
+}

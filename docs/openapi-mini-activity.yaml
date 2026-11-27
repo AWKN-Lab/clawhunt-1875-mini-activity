@@ -1,0 +1,109 @@
+openapi: 3.0.3
+info:
+  title: 小程序活跃面板聚合接口
+  version: 0.1.0
+  description: ClawHunt #1875（S3-DASH-013）OpenAPI 片段。数据来自 S3-TRK 日汇总表与 S2-CRM（只读），不查询原始事件表。
+paths:
+  /api/dash/mini-activity:
+    get:
+      summary: 小程序活跃面板聚合
+      parameters:
+        - name: site_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: period
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^\\d{4}-(0[1-9]|1[0-2])$"
+            example: "2026-11"
+      responses:
+        "200":
+          description: 统一响应信封
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                    example: 0
+                  message:
+                    type: string
+                    example: ok
+                  data:
+                    type: object
+                    properties:
+                      auth_coverage:
+                        type: object
+                        properties:
+                          certified:
+                            type: integer
+                            example: 6
+                          total:
+                            type: integer
+                            example: 10
+                          ratio:
+                            type: number
+                            example: 0.6
+                      monthly_active_ratio:
+                        type: object
+                        properties:
+                          active:
+                            type: integer
+                            example: 3
+                          valid:
+                            type: integer
+                            example: 5
+                          ratio:
+                            type: number
+                            example: 0.6
+                      dau_mau_trend:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            date:
+                              type: string
+                            dau:
+                              type: integer
+                            mau:
+                              type: integer
+                      resource_conversion:
+                        type: object
+                        properties:
+                          visits:
+                            type: integer
+                            example: 200
+                          conversions:
+                            type: integer
+                            example: 25
+                          ratio:
+                            type: number
+                            example: 0.125
+                      event_attendance:
+                        type: object
+                        properties:
+                          signups:
+                            type: integer
+                            example: 40
+                          attended:
+                            type: integer
+                            example: 32
+                          ratio:
+                            type: number
+                            example: 0.8
+                      top_pages:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            page:
+                              type: string
+                            pv:
+                              type: integer
+                            uv:
+                              type: integer
