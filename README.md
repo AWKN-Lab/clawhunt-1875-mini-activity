@@ -35,7 +35,9 @@ bash setup.sh
   登记的 6 条 SQL 模板能执行，模板外的一律拒绝。逗号连接的表名、带引号
   的表名、原始事件表、黑名单里没有的表名（`customers`、`sqlite_master`
   等）都不在模板里，全部拒绝；另在连接上装 SQLite authorizer，读白名单
-  外的表在执行层也被拦下。
+  外的表在执行层也被拦下。M17（2026-11-28 第三轮）：authorizer 对系统
+  元数据表 `sqlite_master` 存在例外，执行层放行它供 SQLite 准备语句时
+  解析表结构，直接查询由模板白名单在执行前拦截。
 
 ## 直接运行聚合
 
@@ -64,10 +66,14 @@ python3 -c "from src.app import get_mini_activity; import json; print(json.dumps
 黑名单里没有的表名（`customers`、`sqlite_master`、`users` 等）全部拒绝，
 模板上多加一个条件也不是模板。另在每个连接上装 SQLite authorizer：
 哪怕有 SQL 绕过模板检查走到执行层，读白名单外的表时也会被数据库本身
-拒绝。`build_sql` 只返回已登记模板的副本，执行前再校验一次。测试
+拒绝。例外：authorizer 对系统元数据表 `sqlite_master` 放行（SQLite 准备
+语句时须读它解析表结构），直接查询仍由模板白名单在执行前拦截。`build_sql`
+只返回已登记模板的副本，执行前再校验一次。测试
 `test_sql_guard_rejects_comma_join`、`test_sql_guard_rejects_quoted_table_names`、
-`test_sql_guard_rejects_raw_event_tables`、`test_sql_guard_rejects_unlisted_tables`
-与 `test_authorizer_denies_unlisted_table_at_execution` 覆盖此条。
+`test_sql_guard_rejects_raw_event_tables`、`test_sql_guard_rejects_unlisted_tables`、
+`test_authorizer_denies_unlisted_table_at_execution` 与
+`test_authorizer_allows_sqlite_master_but_template_guard_blocks_direct_query`
+覆盖此条。
 
 ## 对接点（依赖工单先用接口桩或 mock）
 

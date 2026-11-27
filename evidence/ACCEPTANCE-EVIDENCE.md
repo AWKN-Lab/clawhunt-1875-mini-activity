@@ -7,8 +7,8 @@
 命令：`python -m pytest -q tests/`
 
 ```text
-.......................................                                     [100%]
-39 passed in 0.63s
+........................................                                     [100%]
+40 passed, 1 warning in 0.87s
 ```
 
 ## 变异自证
@@ -16,7 +16,7 @@
 命令：`python scripts/mutation_check.py <pytest 解释器>`
 
 ```text
-A-phase: 39 passed in 0.67s
+A-phase: 40 passed, 1 warning in 0.94s
 M1-auth-numerator: returncode=1
 M1-auth-numerator: restored_sha_ok=True
 M2-monthly-active-mini-only: returncode=1
@@ -29,7 +29,7 @@ M5-monthly-sql-mini-only: returncode=1
 M5-monthly-sql-mini-only: restored_sha_ok=True
 M6-fixed-source-retagged-per-request: returncode=1
 M6-fixed-source-retagged-per-request: restored_sha_ok=True
-C-phase: 39 passed in 0.62s
+C-phase: 40 passed, 1 warning in 0.80s
 MUTATION CHECK: PASS (mutants caught 6/6)
 ```
 
@@ -52,7 +52,7 @@ INNER JOIN anywhere: False
 - 跨表去重：企业 org-c 在日汇总与互动汇总里各多一行，月活查询仍只返回 5 行，org-c 合并为小程序 3、线下 4，只计一次，月活跃占比仍 3/5；页面 /pages/hall 多一行 PV 20，汇总后只出现一次，PV 980 + 20 = 1000。
 - 表白名单：`customers`、`sqlite_master`、`users`、`raw_events` 均被 `assert_sql_allowed` 拒绝；6 条 SQL 全部通过白名单校验。
 
-## 固定数据源与模板白名单（返工 M12–M13，2026-11-28 第二轮）
+## 固定数据源与模板白名单（返工 M12–M13，2026-11-28 第二轮；M17，2026-11-28 第三轮）
 
 - M12：虚构数据集只在建库时一次写死为 site-1 / 2026-11，`get_fixed_connection`
   只建一次，重复调用返回同一连接；接口每次请求不再按请求参数重新标记或
@@ -68,7 +68,12 @@ INNER JOIN anywhere: False
   模板上多加一个条件、多语句。连接上另装 SQLite authorizer：直接
   `conn.execute("SELECT * FROM customers")` 等在执行层被数据库拒绝，
   已登记的 6 条模板仍可正常执行（`sqlite_master` 须放行供 SQLite 准备
-  语句时解析表结构，直接查它仍由模板白名单拦）。
+  语句时解析表结构，直接查它仍由模板白名单拦）。M17：authorizer 对
+  系统元数据表 `sqlite_master` 存在例外——执行层放行它读元数据解析表
+  结构，直接查询由模板白名单在执行前拦截；测试
+  `test_authorizer_allows_sqlite_master_but_template_guard_blocks_direct_query`
+  成对断言这两层分工：执行层 `SELECT name FROM sqlite_master` 能读到
+  五张业务表名，守卫层对同一张表的直接查询拒绝。
 
 ## 聚合接口实际输出
 

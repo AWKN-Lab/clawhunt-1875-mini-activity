@@ -16,6 +16,10 @@
 - M13：严格查询模板白名单（只有登记的 6 条模板能执行），反例覆盖逗号
   连接、带引号的表名、原始事件表与黑名单里没有的表名；另在执行层用
   SQLite authorizer 兜底。
+- M17（2026-11-28 第三轮）：authorizer 对系统元数据表 sqlite_master
+  存在例外（执行层放行它供 SQLite 解析表结构），直接查它仍由模板
+  白名单拦下；测试 test_authorizer_allows_sqlite_master_but_template_guard_blocks_direct_query
+  成对断言这两层分工。
 """
 
 import copy
@@ -500,5 +504,30 @@ def test_authorizer_denies_unlisted_table_at_execution():
                 conn.execute("SELECT * FROM %s" % table).fetchall()
         result = aggregate_from_db(conn, "site-1", "2026-11")["data"]
         assert result["auth_coverage"] == {"certified": 6, "total": 10, "ratio": 0.6}
+    finally:
+        conn.close()
+
+
+def test_authorizer_allows_sqlite_master_but_template_guard_blocks_direct_query():
+    # M17：SQLite authorizer 对系统元数据表 sqlite_master 存在例外——
+    # 执行层放行它读元数据（SQLite 准备任何语句都要先读它解析表结构，
+    # 拦了它合法模板也执行不了），但直接查它仍由模板白名单在执行前拦下。
+    # 两层分工成对断言：执行层能读到五张业务表名，守卫层拒绝同一张表。
+    conn = create_connection(copy.deepcopy(DATASET), "site-1", "2026-11")
+    try:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+        assert {row["name"] for row in rows} >= {
+            "crm_orgs",
+            "crm_contacts",
+            "daily_summary",
+            "crm_interactions_summary",
+            "page_daily_summary",
+        }
+        with pytest.raises(ValueError):
+            assert_sql_allowed("SELECT * FROM sqlite_master")
+        with pytest.raises(ValueError):
+            assert_sql_allowed("SELECT name FROM sqlite_master WHERE type = 'table'")
     finally:
         conn.close()
